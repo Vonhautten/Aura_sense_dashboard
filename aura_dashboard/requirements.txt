@@ -1,0 +1,6 @@
+streamlit>=1.50
+pandas
+plotly
+paho-mqtt>=2.0
+google-genai
+python-dotenv
