@@ -1,4 +1,4 @@
-"""Berpura-pura jadi ESP32: kirim data simulasi ke MQTT untuk menguji mode MQTT."""
+"""Berpura-pura jadi ESP32: kirim data simulasi ke MQTT untuk menguji dashboard."""
 import json, os, sys, time
 import paho.mqtt.client as mqtt
 from dotenv import load_dotenv
@@ -16,6 +16,6 @@ i = 0
 while True:
     i += 1
     d = simulate(label, i)
-    c.publish(topic, json.dumps(d))
+    c.publish(topic, json.dumps(d), retain=False)
     print(topic, d)
     time.sleep(1)
