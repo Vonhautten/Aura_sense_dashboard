@@ -9,14 +9,30 @@ from llm import ask, build_context
 
 load_dotenv()
 st.set_page_config(page_title="AURA-Sense", layout="wide")
+MODEL_STATUS = os.getenv("MODEL_STATUS", "demo").lower()
 
-ACTION = {  # tampilan saja; aktuator fisik dikendalikan ESP32
-    "Normal_Active": ("🟢", "Kondisi aktif normal."),
-    "Acute_Panic": ("🔴", "Panduan napas 4-7-8: tarik 4 dtk, tahan 7 dtk, hembuskan 8 dtk."),
-    "Recovery": ("🟡", "Fase pemulihan. Lanjutkan napas pelan."),
-    "Sleep_Optimal": ("🔵", "Lingkungan tidur nyaman."),
-    "Sleep_Risk_Env": ("🟠", "Periksa suhu, kelembapan, dan cahaya kamar."),
+# tampilan saja; keputusan dan aktuator fisik dikendalikan firmware ESP32
+STATUS_VIEW = {
+    "NO_CONTACT": ("⚪", "Jari belum menempel", "Tempelkan ujung jari pada sensor MAX30102. Prediksi ditangguhkan."),
+    "WARMING_UP": ("🟡", "Kalibrasi", "Mengumpulkan data awal (sekitar 50 detik sejak kontak stabil). Jaga jari tetap diam."),
+    "PENDING_PANIC": ("🟡", "Memvalidasi kandidat panik", "Model menduga panik. Handler mengamati 10 detik sebelum memberi panduan."),
+    "CONFIRMED_PANIC": ("🔴", "Panik terkonfirmasi",
+                        "Ikuti panduan napas: tarik 4 dtk, tahan 4 dtk, hembuskan 6 dtk. Tetap tempelkan jari."),
+    "DOUBTFUL_PANIC": ("🟠", "Meragukan", "Model menduga panik, tetapi BPM datar atau turun. Terus dipantau."),
 }
+LABEL_VIEW = {"Normal_Active": ("🟢", "Kondisi aktif normal."),
+              "Recovery": ("🔵", "Fase pemulihan. Lanjutkan napas pelan.")}
+
+
+def describe(last):
+    s = last["handler_status"]
+    if s in STATUS_VIEW:
+        return STATUS_VIEW[s]
+    if s == "NORMAL":
+        lab = last["ai_prediction"]
+        icon, text = LABEL_VIEW.get(lab, ("⚪", "Menunggu prediksi model."))
+        return icon, lab or "Memantau", text
+    return "⚪", "Status tidak dikenal", "Firmware mengirim status yang tidak dikenali dashboard."
 
 
 @st.cache_resource
@@ -25,20 +41,25 @@ def mqtt_source(host, port, topic):
 
 
 st.title("AURA-Sense")
+st.caption("Prototipe pendamping untuk pola fisiologis yang menyerupai gejala panik. Bukan alat diagnosis medis.")
 mode = st.sidebar.radio("Sumber data", ["Simulasi", "MQTT (ESP32)"])
 if mode == "Simulasi":
     scenario = st.sidebar.selectbox("Skenario", LABELS)
-    st.warning("MODE SIMULASI: data dan label berasal dari skenario, bukan sensor atau model.")
+    st.warning("MODE SIMULASI: data, label, dan status berasal dari skenario, bukan sensor atau model.")
 else:
     host = st.sidebar.text_input("Broker", os.getenv("MQTT_HOST", "broker.hivemq.com"))
     port = st.sidebar.number_input("Port", value=int(os.getenv("MQTT_PORT", 1883)))
     topic = st.sidebar.text_input("Topic", os.getenv("MQTT_TOPIC", "aura-sense/ganti-nama-unik/data"))
+    if MODEL_STATUS != "real":
+        st.warning("Model di ESP32 masih dilatih dari data DEMO/sintetis. Prediksi belum mewakili data asli. "
+                   "Ubah MODEL_STATUS=real di .env setelah model dilatih dari data asli.")
 
-# riwayat dipisah per mode agar data simulasi tidak tercampur dengan data ESP32
-if st.session_state.get("mode") != mode:
-    st.session_state.update(mode=mode, sim=[], i=0, answer="")
+# riwayat dipisah per sumber agar data simulasi tidak tercampur dengan data ESP32
+src_key = f"sim:{scenario}" if mode == "Simulasi" else "mqtt"
+if st.session_state.get("src_key") != src_key:
+    st.session_state.update(src_key=src_key, sim=[], i=0, answer="")
 if st.sidebar.button("Hapus riwayat simulasi"):
-    st.session_state.sim = []
+    st.session_state.update(sim=[], i=0)
 
 
 def rows():
@@ -47,9 +68,17 @@ def rows():
     return mqtt_source(host, int(port), topic).snapshot()
 
 
+def charts(df, key):
+    df = df.assign(bpm=df["bpm"].where(df["bpm"] > 0), spo2=df["spo2"].where(df["spo2"] > 0))  # 0 = tanpa sinyal
+    spec = [("Biometrik", ["bpm", "spo2"]), ("Kelembapan napas (%)", ["breath_hum"])]
+    for col, (title, ys) in zip(st.columns(2), spec):
+        col.plotly_chart(px.line(df, x="waktu", y=ys, title=title), key=f"{key}-{title}")
+
+
 @st.fragment(run_every=1)
 def live():
-    if mode == "Simulasi":
+    sim = mode == "Simulasi"
+    if sim:
         st.session_state.i += 1
         d = simulate(scenario, st.session_state.i)
         d["time"] = time.time()
@@ -68,25 +97,23 @@ def live():
     age = time.time() - last["time"]
     if age > 10:
         st.error(f"Data terakhir {age:.0f} detik lalu. Nilai di bawah bukan kondisi saat ini.")
-    if last["data_source"] != "hardware":
+    if not sim and last["data_source"] != "hardware":
         st.warning(f"Sumber data: {last['data_source'] or 'tidak diketahui'}, bukan hardware.")
 
-    label = last["ai_prediction"]
-    icon, text = ACTION.get(label, ("⚪", "Prediksi tidak tersedia."))
-    conf = last["ai_confidence"]
-    head = "Skenario" if mode == "Simulasi" else "Prediksi model"
-    st.subheader(f"{icon} {head}: {label or '-'}" + (f" ({conf:.0%})" if conf is not None else ""))
+    icon, title, text = describe(last)
+    st.subheader(f"{icon} {'Skenario' if sim else 'Status'}: {title}")
     st.write(text)
 
-    worn = last["wristband_worn"]
-    c = st.columns(7)
-    c[0].metric("BPM", f"{last['bpm']:.0f}" if worn else "-")
-    c[1].metric("SpO2 (%)", f"{last['spo2']:.0f}" if worn else "-")
+    has_signal = last["bpm"] > 0
+    conf = last["ai_confidence"]
+    c = st.columns(6)
+    c[0].metric("BPM", f"{last['bpm']:.0f}" if has_signal else "-")
+    c[1].metric("SpO2 (%)", f"{last['spo2']:.0f}" if has_signal else "-")
     c[2].metric("Kelembapan napas (%)", f"{last['breath_hum']:.1f}")
-    c[3].metric("Suhu kamar (°C)", f"{last['room_temp']:.1f}")
-    c[4].metric("Kelembapan kamar (%)", f"{last['room_hum']:.1f}")
-    c[5].metric("Jarak (cm)", f"{last['distance_cm']:.1f}", last["distance_status"] or None, delta_color="off")
-    c[6].metric("Gelang", "Dipakai" if worn else "Dilepas", last["mode"] or None, delta_color="off")
+    c[3].metric("Kontak jari", "Ya" if last["finger_contact"] else "Tidak")
+    c[4].metric("Label skenario" if sim else "Prediksi model", last["ai_prediction"] or "-",
+                f"{conf:.0%}" if conf is not None else None, delta_color="off")
+    c[5].metric("Status handler", last["handler_status"])
 
     df["waktu"] = [time.strftime("%H:%M:%S", time.localtime(t)) for t in df["time"]]
     charts(df, "live")
@@ -94,19 +121,12 @@ def live():
                        on_click="ignore")
 
 
-def charts(df, key):
-    spec = [("Biometrik", ["bpm", "spo2"]), ("Napas dan kamar", ["breath_hum", "room_temp", "room_hum"]),
-            ("Jarak pengguna (cm)", ["distance_cm"])]
-    for col, (title, ys) in zip(st.columns(3), spec):
-        col.plotly_chart(px.line(df, x="waktu", y=ys, title=title), key=f"{key}-{title}")
-
-
 @st.fragment
 def history():
     st.button("Muat ulang riwayat", key="reload")
     days = list_days()
     if not days:
-        st.info("Belum ada riwayat. Riwayat tersimpan otomatis di folder logs/ saat data MQTT masuk "
+        st.info("Belum ada riwayat. Riwayat tersimpan otomatis di folder logs_v3/ saat data MQTT masuk "
                 "(mode Simulasi tidak disimpan).")
         return
     day = st.selectbox("Tanggal", days, format_func=lambda d: d.strftime("%d %B %Y"))
@@ -115,6 +135,7 @@ def history():
     c[0].metric("Jumlah pembacaan", len(df))
     c[1].metric("Pertama", df["waktu"].iloc[0])
     c[2].metric("Terakhir", df["waktu"].iloc[-1])
+    st.caption("Pembacaan per status handler: " + ", ".join(f"{k} {v}" for k, v in df["handler_status"].value_counts().items()))
     step = max(1, len(df) // 3000)  # batasi titik grafik, data tetap lengkap di file
     charts(df.iloc[::step], "hist")
     if step > 1:
@@ -133,8 +154,8 @@ with tab_hist:
 st.divider()
 st.header("Asisten AI (Gemini)")
 presets = {
-    "Sleep Advisor": "Evaluasi lingkungan tidur dari data ini dan beri saran tindakan.",
     "Grounding Coach": "Ringkas episode panik pada data ini (jika ada) dan pandu latihan grounding.",
+    "Ringkasan Sesi": "Ringkas sesi ini: lama tiap status, rentang BPM dan SpO2, dan hal yang perlu diperhatikan.",
 }
 cols = st.columns(2)
 question = None
@@ -151,6 +172,6 @@ if question:
     else:
         ctx_df, source = pd.DataFrame(rows()), "SIMULASI" if mode == "Simulasi" else "sensor ESP32 via MQTT"
     with st.spinner("Menyusun jawaban..."):
-        st.session_state.answer = f"**{question}**\n\n" + ask(question, build_context(ctx_df, source))
+        st.session_state.answer = f"**{question}**\n\n" + ask(question, build_context(ctx_df, source, MODEL_STATUS))
 if st.session_state.get("answer"):
     st.markdown(st.session_state.answer)

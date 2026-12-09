@@ -1,19 +1,23 @@
-"""Gemini: Sleep Advisor dan Grounding Coach. Dashboard tetap jalan tanpa modul ini."""
+"""Gemini: Grounding Coach dan ringkasan sesi. Dashboard tetap jalan tanpa modul ini."""
 import os
 import pandas as pd
 
 SYSTEM = """Kamu asisten wellness AURA-Sense. Jawab dalam Bahasa Indonesia, singkat dan tenang.
 Gunakan HANYA angka dan label pada KONTEKS. Jangan mengarang nilai sensor atau confidence.
 Jika data tidak ada, katakan tidak tersedia. Jika sumber data simulasi, sebutkan itu.
-bpm dan spo2 bernilai 0 berarti gelang dilepas. distance_cm adalah jarak pengguna dari sensor
-ultrasonik dan distance_status berasal dari firmware; keduanya tidak dipakai model prediksi, jangan
-menafsirkan artinya di luar yang tertulis. Kamu bukan alat medis dan tidak mendiagnosis.
-Jika ada sesak berat, nyeri dada, atau pingsan, sarankan segera mencari bantuan medis."""
+Perangkat dipantau lewat kontak ujung jari pada sensor MAX30102. bpm dan spo2 bernilai 0 berarti
+tidak ada sinyal valid (jari belum menempel atau sedang kalibrasi), bukan nilai tubuh yang sebenarnya.
+Label model hanya Normal_Active, Acute_Panic, Recovery. Status handler: NO_CONTACT, WARMING_UP, NORMAL,
+PENDING_PANIC (validasi 10 detik), CONFIRMED_PANIC (panduan napas aktif), DOUBTFUL_PANIC (model menduga
+panik tetapi BPM datar atau turun). Panduan napas perangkat: tarik 4 detik, tahan 4 detik, hembuskan 6 detik.
+Jika KONTEKS menyebut model masih DEMO, katakan bahwa prediksi belum mewakili data asli.
+Kamu bukan alat medis dan tidak mendiagnosis. Aktivitas fisik juga menaikkan BPM, jadi jangan menyimpulkan
+panik hanya dari angka. Jika ada sesak berat, nyeri dada, atau pingsan, sarankan segera mencari bantuan medis."""
 
-COLS = ["bpm", "spo2", "breath_hum", "room_temp", "room_hum", "distance_cm"]
+COLS = ["bpm", "spo2", "breath_hum"]
 
 
-def build_context(df, source):
+def build_context(df, source, model_status="demo"):
     if df.empty:
         return "Tidak ada data sensor."
     last = df.iloc[-1]
@@ -21,17 +25,23 @@ def build_context(df, source):
     lab = last["ai_prediction"] if not pd.isna(last["ai_prediction"]) else None
     conf = last["ai_confidence"]
     conf = "tidak tersedia" if pd.isna(conf) else round(float(conf), 2)
+    st_ = df["handler_status"]
+    episodes = int(((st_ == "CONFIRMED_PANIC") & (st_.shift() != "CONFIRMED_PANIC")).sum())
+    valid = df[df["bpm"] > 0]
+    stats = (valid[COLS].agg(["min", "mean", "max"]).round(1).to_string()
+             if not valid.empty else "tidak ada pembacaan dengan sinyal valid")
     return "\n".join([
         f"Sumber data: {source}",
-        f"Rentang data: {secs:.0f} detik, {len(df)} pembacaan",
+        f"Model di perangkat: {'DEMO (dilatih dari data sintetis)' if model_status != 'real' else 'dilatih dari data asli'}",
+        f"Rentang data: {secs:.0f} detik, {len(df)} pembacaan (sekitar 1 per detik)",
         f"Pembacaan terakhir: { {c: round(float(last[c]), 1) for c in COLS} }",
-        f"Mode: {last.get('mode', 'tidak tersedia')}, gelang dipakai: {bool(last['wristband_worn'])}, "
-        f"status jarak: {last.get('distance_status', 'tidak tersedia')}",
-        f"Label terakhir: {lab or 'tidak tersedia'}",
-        f"Confidence terakhir: {conf}",
-        "Statistik (min/rata-rata/max):",
-        df[COLS].agg(["min", "mean", "max"]).round(1).to_string(),
-        f"Jumlah pembacaan per label: {df['ai_prediction'].value_counts().to_dict()}",
+        f"Kontak jari: {bool(last['finger_contact'])}, status handler terakhir: {last['handler_status']}",
+        f"Label model terakhir: {lab or 'tidak tersedia'}, confidence terakhir: {conf}",
+        "Statistik pembacaan bersinyal valid (min/rata-rata/max):",
+        stats,
+        f"Jumlah pembacaan per status handler: {st_.value_counts().to_dict()}",
+        f"Jumlah pembacaan per label model: {df['ai_prediction'].value_counts().to_dict()}",
+        f"Episode panik terkonfirmasi: {episodes}",
     ])
 
 

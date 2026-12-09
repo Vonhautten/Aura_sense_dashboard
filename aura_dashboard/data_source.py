@@ -1,4 +1,4 @@
-"""Sumber data (simulator / MQTT) dan riwayat harian permanen."""
+"""Sumber data (simulator / MQTT), validasi payload, dan riwayat harian. Mengikuti proposal V3 (kontak jari)."""
 import csv, json, math, random, threading, time
 from collections import deque
 from datetime import date, datetime
@@ -6,43 +6,50 @@ from pathlib import Path
 
 import pandas as pd
 
-SENSORS = ["bpm", "spo2", "breath_hum", "room_temp", "room_hum", "distance_cm"]
-LABELS = ["Normal_Active", "Acute_Panic", "Recovery", "Sleep_Optimal", "Sleep_Risk_Env"]
-LOG_COLS = ["time", "device_id", "mode", "data_source", "bpm", "spo2", "breath_hum", "room_temp",
-            "room_hum", "distance_cm", "distance_status", "wristband_worn", "ai_prediction", "ai_confidence"]
-LOG_DIR = Path(__file__).resolve().parent / "logs"
+LABELS = ["Normal_Active", "Acute_Panic", "Recovery"]
+# status handler yang dikirim firmware (handlerStatusStr di AURA_Sense_Final.ino)
+HANDLER_STATES = ["NO_CONTACT", "WARMING_UP", "NORMAL", "PENDING_PANIC", "CONFIRMED_PANIC", "DOUBTFUL_PANIC"]
+LOG_COLS = ["time", "device_id", "data_source", "handler_status", "finger_contact", "bpm", "spo2",
+            "breath_hum", "bme_temp", "ai_prediction", "ai_confidence"]
+LOG_DIR = Path(__file__).resolve().parent / "logs_v3"  # terpisah dari logs/ format lama (skema berbeda)
 _log_lock = threading.Lock()
 
 
 def simulate(label, i):
-    """Satu pembacaan palsu. Label berasal dari skenario, BUKAN prediksi model."""
-    sleep = label.startswith("Sleep")
-    d = dict(bpm=0, spo2=0, breath_hum=57.0, room_temp=26.0, room_hum=57.0)
-    if label == "Sleep_Optimal":
-        d.update(room_temp=23.5, room_hum=55, breath_hum=55)
-    elif label == "Sleep_Risk_Env":
-        d.update(room_temp=18.2, room_hum=36, breath_hum=36)
+    """Satu pembacaan palsu. Label dan status berasal dari skenario, BUKAN dari model."""
+    warm = i <= 3  # firmware asli butuh sekitar 50 detik; dipersingkat agar demo cepat
+    bpm, amp = {"Normal_Active": (78, 3), "Acute_Panic": (113, 8), "Recovery": (95, 5)}[label]
+    if warm:
+        status = "WARMING_UP"
+    elif label == "Acute_Panic":
+        status = "PENDING_PANIC" if i <= 13 else "CONFIRMED_PANIC"
     else:
-        bpm, amp = {"Normal_Active": (78, 3), "Acute_Panic": (113, 8), "Recovery": (95, 5)}[label]
-        d.update(bpm=bpm + random.gauss(0, 3), spo2=min(100, random.gauss(97.5, 0.6)),
-                 breath_hum=65 + amp * math.sin(i * 1.7))
-    out = {k: (round(v + random.gauss(0, 0.2), 1) if v else 0) for k, v in d.items()}
-    out.update(device_id="sim-001", mode="sleep" if sleep else "active", data_source="simulation",
-               distance_cm=round(35 + random.gauss(0, 1.5), 1), distance_status="OPTIMAL",
-               wristband_worn=not sleep, ai_prediction=label, ai_confidence=None)
-    return out
+        status = "NORMAL"
+    return dict(device_id="sim-001", data_source="simulation", handler_status=status, finger_contact=True,
+                bpm=round(bpm + random.gauss(0, 3), 1), spo2=round(min(100, random.gauss(97.5, 0.6)), 1),
+                breath_hum=round(65 + amp * math.sin(i * 1.7) + random.gauss(0, 0.2), 1),
+                bme_temp=round(30.5 + random.gauss(0, 0.1), 1),
+                ai_prediction=None if warm else label, ai_confidence=None)
 
 
 def parse(raw):
-    """Validasi payload JSON dari ESP32. Kembalikan None jika tidak lengkap atau salah tipe."""
+    """Validasi payload JSON dari ESP32. Kembalikan None jika tidak lengkap atau salah tipe.
+    Kunci lama (wristband_worn, room_temp, distance_cm, room_hum, mode) diterima dan diabaikan/dipetakan."""
     try:
         d = json.loads(raw)
-        out = {k: float(d[k]) for k in SENSORS}
-        if not isinstance(d["wristband_worn"], bool):
+        contact = d["finger_contact"] if "finger_contact" in d else d["wristband_worn"]
+        if not isinstance(contact, bool):
             return None
-        out["wristband_worn"] = d["wristband_worn"]
-        for k in ("device_id", "mode", "data_source", "distance_status"):
+        out = {k: float(d[k]) for k in ("bpm", "spo2", "breath_hum")}
+        if not all(math.isfinite(v) for v in out.values()):
+            return None
+        out["finger_contact"] = contact
+        temp = d.get("bme_temp", d.get("room_temp"))
+        out["bme_temp"] = None if temp is None else float(temp)
+        for k in ("device_id", "data_source"):
             out[k] = str(d.get(k, ""))
+        status = d.get("handler_status")
+        out["handler_status"] = status if status in HANDLER_STATES else "UNKNOWN"
         label, conf = d.get("ai_prediction"), d.get("ai_confidence")
         out["ai_prediction"] = label if label in LABELS else None
         out["ai_confidence"] = None if conf is None else float(conf)
@@ -52,7 +59,7 @@ def parse(raw):
 
 
 def log_row(d):
-    """Tambahkan satu baris ke logs/YYYY-MM-DD.csv (file baru otomatis tiap hari)."""
+    """Tambahkan satu baris ke logs_v3/YYYY-MM-DD.csv (file baru otomatis tiap hari)."""
     ts = datetime.fromtimestamp(d["time"])
     path = LOG_DIR / f"{ts:%Y-%m-%d}.csv"
     with _log_lock:
@@ -63,7 +70,7 @@ def log_row(d):
             if new:
                 w.writerow(LOG_COLS)
             w.writerow([ts.isoformat(timespec="milliseconds")] + [
-                int(d[c]) if c == "wristband_worn" else ("" if d.get(c) is None else d[c])
+                int(d[c]) if c == "finger_contact" else ("" if d.get(c) is None else d[c])
                 for c in LOG_COLS[1:]])
 
 
@@ -76,6 +83,7 @@ def load_day(day):
     t = pd.to_datetime(df["time"])
     df["waktu"] = t.dt.strftime("%H:%M:%S")
     df["time"] = t.astype("int64") / 1e9
+    df["finger_contact"] = df["finger_contact"].astype(bool)
     return df
 
 
