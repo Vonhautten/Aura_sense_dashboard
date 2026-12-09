@@ -1,0 +1,9 @@
+file,label,asli,baris_mentah,baris_dipakai,ppg_tidak_valid,ir_clipping,spo2_di_bawah_90,gap_waktu_lebih_1s,suhu_ruang_rata2,kelembapan_rata2
+S001_1_20261207_191512(first).csv,Normal_Active,True,600,538,2,6,10,0,30.5,71.8
+SYNTHETIC_Acute_Panic_01.csv,Acute_Panic,False,600,540,0,0,0,0,30.1,72.0
+SYNTHETIC_Acute_Panic_02.csv,Acute_Panic,False,600,540,0,0,0,0,30.2,72.1
+SYNTHETIC_Normal_Active_01.csv,Normal_Active,False,600,540,0,0,0,0,30.2,71.7
+SYNTHETIC_Sleep_Optimal_01.csv,Sleep_Optimal,False,600,540,0,0,0,0,25.0,55.2
+SYNTHETIC_Sleep_Optimal_02.csv,Sleep_Optimal,False,600,540,0,0,0,0,24.9,54.8
+SYNTHETIC_Sleep_Risk_Env_01.csv,Sleep_Risk_Env,False,600,540,0,0,0,0,32.0,58.2
+SYNTHETIC_Sleep_Risk_Env_02.csv,Sleep_Risk_Env,False,600,540,0,0,0,0,25.1,81.4
