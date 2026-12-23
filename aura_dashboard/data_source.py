@@ -17,12 +17,19 @@ _log_lock = threading.Lock()
 
 def simulate(label, i):
     """Satu pembacaan palsu. Label dan status berasal dari skenario, BUKAN dari model."""
+    if label == "NO_CONTACT":
+        return dict(device_id="sim-001", data_source="simulation", handler_status="NO_CONTACT",
+                    finger_contact=False, bpm=0.0, spo2=0.0, breath_hum=60.0,
+                    bme_temp=30.5, ai_prediction=None, ai_confidence=None)
     warm = i <= 3  # firmware asli butuh sekitar 50 detik; dipersingkat agar demo cepat
+    doubtful = label == "DOUBTFUL_PANIC"
+    if doubtful:
+        label = "Acute_Panic"
     bpm, amp = {"Normal_Active": (78, 3), "Acute_Panic": (113, 8), "Recovery": (95, 5)}[label]
     if warm:
         status = "WARMING_UP"
     elif label == "Acute_Panic":
-        status = "PENDING_PANIC" if i <= 13 else "CONFIRMED_PANIC"
+        status = "PENDING_PANIC" if i <= 13 else "DOUBTFUL_PANIC" if doubtful else "CONFIRMED_PANIC"
     else:
         status = "NORMAL"
     return dict(device_id="sim-001", data_source="simulation", handler_status=status, finger_contact=True,
@@ -82,7 +89,7 @@ def load_day(day):
     df = pd.read_csv(LOG_DIR / f"{day:%Y-%m-%d}.csv")
     t = pd.to_datetime(df["time"])
     df["waktu"] = t.dt.strftime("%H:%M:%S")
-    df["time"] = t.astype("int64") / 1e9
+    df["time"] = t.map(lambda value: value.to_pydatetime().timestamp())
     df["finger_contact"] = df["finger_contact"].astype(bool)
     return df
 

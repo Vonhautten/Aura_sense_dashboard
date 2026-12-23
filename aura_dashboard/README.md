@@ -10,11 +10,14 @@ Dashboard hanya menampilkan; prediksi, handler 10 detik, dan aktuator dijalankan
     copy .env.example .env          # isi GEMINI_API_KEY dan MQTT_TOPIC (nama unik!)
     python -m streamlit run app.py
 
+Buka http://localhost:8501. Dashboard menggunakan desain AURA-Sense Mobile dengan menu Home, Monitor, Rebalance, dan Insights. Tema gelap adalah tema awal; tema terang dan sumber data dapat dipilih melalui Pengaturan.
+
 ## Perubahan dari v2
 - 3 kelas (Normal_Active, Acute_Panic, Recovery); kelas Sleep, ultrasonik, dan suhu/kelembapan kamar dihapus.
 - Kontak jari menggantikan gelang. Dashboard menerima `finger_contact` atau `wristband_worn` (yang dikirim firmware saat ini).
 - Status handler firmware ditampilkan: NO_CONTACT, WARMING_UP, NORMAL, PENDING_PANIC, CONFIRMED_PANIC, DOUBTFUL_PANIC.
-- Panduan napas mengikuti firmware: tarik 4 dtk, tahan 4 dtk, hembuskan 6 dtk.
+- Panduan visual Rebalance mengikuti PRD mobile: tarik 4 dtk dan embuskan 6 dtk. Panduan dapat dimulai, dijeda, dan dihentikan; fase motor firmware berjalan mandiri.
+- Monitor dapat merekam sesi lokal sementara dan mengekspor CSV. Insights juga menampilkan riwayat harian MQTT yang tersimpan.
 - Riwayat disimpan di `logs_v3/` (skema baru; folder `logs/` lama tidak disentuh). Keduanya jangan di-commit.
 - Banner peringatan selama `MODEL_STATUS=demo` di `.env`. Ubah ke `real` hanya setelah model dilatih dari data asli.
 
