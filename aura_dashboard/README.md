@@ -3,6 +3,12 @@
 Selaras dengan proposal `SIC8_AURA-Sense_Revisi_Kontak_Jari.docx` dan firmware `AURA_Sense_Final.ino`.
 Dashboard hanya menampilkan; prediksi, handler 10 detik, dan aktuator dijalankan firmware ESP32.
 
+## Notifikasi Telegram melalui FastAPI
+
+Di **Pengaturan → Notifikasi Telegram**, isi URL FastAPI, ID perangkat, dan token akses yang sama dengan aplikasi mobile. Dashboard memanggil API Trusted Contacts untuk memuat kontak, membuat/mengirim ulang tautan pairing Telegram, mencabut akses, dan mengirim pesan uji setelah konfirmasi eksplisit. Pesan uji hanya meminta backend mengantrekan pengiriman; dashboard tidak mengklaim pesan telah terkirim atau dibaca.
+
+Backend harus menyediakan route Trusted Contacts sesuai kontrak di `../docs/API.md` (`GET/POST /v1/trusted-contacts`, `POST /v1/trusted-contacts/{id}/invitation` dan `/test`, serta `DELETE /v1/trusted-contacts/{id}`) dan mengelola bot Telegram beserta tokennya di sisi server. Respons undangan perlu memuat `invitation_url` atau `invite_url`; `expires_at` ditampilkan bila tersedia. Token akses perangkat hanya disimpan di sesi Streamlit saat sesi browser berlangsung; jangan memasukkannya ke `.env`, log, atau repositori. Gunakan HTTPS untuk backend non-lokal. Pengaturan ini tidak mengaktifkan eskalasi otomatis, SOS, maupun notifikasi latar belakang.
+
 ## Jalankan (PowerShell, di folder ini)
     py -m venv .venv
     .venv\Scripts\Activate.ps1

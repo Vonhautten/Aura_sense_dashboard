@@ -1,3 +1,4 @@
+import hashlib
 import os
 import time
 from datetime import datetime
@@ -8,6 +9,14 @@ import plotly.graph_objects as go
 import streamlit as st
 from dotenv import load_dotenv
 
+from backend_api import (
+    BackendApiError,
+    create_invitation,
+    list_trusted_contacts,
+    resend_invitation,
+    revoke_contact,
+    send_test_notification,
+)
 from data_source import LABELS, MqttSource, list_days, load_day, simulate
 from design import METRICS, THEMES, detail_card, icon, metric_card, orb_image, page_title, stylesheet
 from llm import ask, build_context
@@ -33,6 +42,9 @@ DEFAULTS = {
     "port": int(os.getenv("MQTT_PORT", 1883)),
     "topic": os.getenv("MQTT_TOPIC", "aura-sense/ganti-nama-unik/data"),
     "active_session": None, "sessions": [], "answer": "",
+    "backend_url": "", "backend_device_id": "", "backend_token": "",
+    "backend_active_config": None, "backend_contacts": [], "backend_invitation": None,
+    "backend_notice": None, "backend_action_error": None,
 }
 for key, value in DEFAULTS.items():
     if key not in st.session_state:
@@ -55,6 +67,31 @@ def navigate(page):
 
 def select_nav():
     state.page = state.nav
+
+
+def disconnect_backend():
+    state.backend_token = ""
+    state.backend_active_config = None
+    state.backend_contacts = []
+    state.backend_invitation = None
+
+
+def send_test_notification_for_contact(contact_id, consent_key):
+    state.backend_notice = None
+    state.backend_action_error = None
+    try:
+        if not state.get(consent_key):
+            raise BackendApiError("Konfirmasi persetujuan sebelum mengirim pesan uji.")
+        send_test_notification(*state.backend_active_config, contact_id)
+        state.backend_notice = "Backend menerima permintaan uji. Ini bukan bukti pesan telah dibaca."
+        try:
+            state.backend_contacts = list_trusted_contacts(*state.backend_active_config)
+        except BackendApiError as exc:
+            state.backend_action_error = f"Permintaan uji diterima, tetapi daftar kontak gagal dimuat: {exc}"
+    except BackendApiError as exc:
+        state.backend_action_error = str(exc)
+    finally:
+        state[consent_key] = False
 
 
 def source():
@@ -403,7 +440,7 @@ def insights():
 
 
 def settings():
-    st.html(page_title("Pengaturan", "Sesuaikan sumber data dan tampilan AURA-Sense."))
+    st.html(page_title("Pengaturan", "Atur sumber data, tampilan, dan notifikasi Telegram AURA-Sense."))
     locked = state.active_session is not None
     if locked:
         st.info("Akhiri sesi aktif sebelum mengganti sumber atau perangkat.")
@@ -428,6 +465,7 @@ def settings():
                         state.sim, state.i, state.sim_tick, state.answer = [], 0, 0.0, ""
                 state.theme = choice
                 st.rerun()
+    telegram_settings()
     st.subheader("Privasi dan data")
     st.caption("Riwayat MQTT tersimpan di logs_v3. Sesi lokal dan simulasi tersimpan sementara dalam dashboard ini.")
     if st.button("Hapus riwayat simulasi", icon=":material/delete_sweep:", disabled=locked):
@@ -435,6 +473,164 @@ def settings():
         state.sessions = [item for item in state.sessions if item["source"] != "simulation"]
         st.rerun()
     st.caption("AURA-Sense · Made in STM · SIC 8")
+
+
+def telegram_settings():
+    st.subheader("Notifikasi Telegram")
+    st.caption(
+        "Hubungkan dashboard ke FastAPI menggunakan URL backend, ID perangkat, dan token akses. "
+        "MQTT tetap hanya untuk telemetri; undangan Telegram dikelola oleh backend."
+    )
+    with st.form("backend_connection"):
+        st.text_input("URL FastAPI", key="backend_url", placeholder="https://api.example.com")
+        st.text_input("ID perangkat", key="backend_device_id", placeholder="aura-001")
+        st.text_input("Token akses", type="password", key="backend_token")
+        st.caption("Token hanya disimpan di sesi dashboard ini dan tidak ditulis ke file.")
+        connect = st.form_submit_button("Hubungkan dan muat kontak", type="primary", width="stretch")
+
+    if connect:
+        try:
+            state.backend_contacts = list_trusted_contacts(
+                state.backend_url, state.backend_device_id, state.backend_token
+            )
+            state.backend_active_config = (
+                state.backend_url.strip(), state.backend_device_id.strip(), state.backend_token.strip()
+            )
+            state.backend_invitation = None
+            state.backend_notice = None
+            state.backend_action_error = None
+            st.rerun()
+        except BackendApiError as exc:
+            state.backend_active_config = None
+            state.backend_contacts = []
+            st.error(str(exc))
+
+    current_config = (
+        state.backend_url.strip(), state.backend_device_id.strip(), state.backend_token.strip()
+    )
+    connected = state.backend_active_config == current_config
+    if not connected:
+        st.info("Hubungkan ke backend untuk mengelola kontak Telegram.")
+        return
+    st.success(f"Terhubung ke backend untuk perangkat {state.backend_device_id}.")
+    if state.backend_notice:
+        st.success(state.backend_notice)
+    if state.backend_action_error:
+        st.error(state.backend_action_error)
+
+    refresh_col, disconnect_col = st.columns(2)
+    if refresh_col.button("Muat ulang kontak", icon=":material/refresh:", width="stretch"):
+        try:
+            state.backend_contacts = list_trusted_contacts(*current_config)
+            st.rerun()
+        except BackendApiError as exc:
+            st.error(str(exc))
+    disconnect_col.button(
+        "Hapus token dan putuskan", icon=":material/link_off:", width="stretch",
+        on_click=disconnect_backend,
+    )
+
+    st.markdown("#### Undang kontak Telegram")
+    with st.form("telegram_invitation"):
+        display_name = st.text_input("Nama kontak")
+        inviter_name = st.text_input("Nama kamu")
+        phone = st.text_input("Nomor telepon (opsional)")
+        invite = st.form_submit_button("Buat tautan undangan", width="stretch")
+    if invite:
+        if not display_name.strip() or not inviter_name.strip():
+            st.error("Isi nama kontak dan nama kamu untuk membuat undangan.")
+        else:
+            try:
+                result = create_invitation(
+                    *current_config, display_name, inviter_name, phone or None
+                )
+                if not isinstance(result, dict):
+                    raise BackendApiError("Respons undangan dari backend tidak valid.")
+                state.backend_invitation = result
+                state.backend_contacts = list_trusted_contacts(*current_config)
+                st.rerun()
+            except BackendApiError as exc:
+                st.error(str(exc))
+
+    invitation = state.backend_invitation
+    if isinstance(invitation, dict):
+        invitation_url = invitation.get("invitation_url") or invitation.get("invite_url")
+        if invitation_url:
+            st.success("Undangan Telegram siap dibagikan.")
+            st.code(str(invitation_url), language=None)
+            if str(invitation_url).startswith(("https://t.me/", "https://telegram.me/")):
+                st.link_button("Buka undangan Telegram", str(invitation_url), icon=":material/open_in_new:")
+            if invitation.get("expires_at"):
+                st.caption(f"Berlaku sampai: {invitation['expires_at']}")
+        else:
+            st.warning("Backend membuat undangan, tetapi tidak mengembalikan URL undangan.")
+
+    st.markdown("#### Kontak terpercaya")
+    contacts = state.backend_contacts
+    if not contacts:
+        st.info("Belum ada kontak. Buat tautan undangan untuk memulai pairing Telegram.")
+        return
+
+    for index, contact in enumerate(contacts):
+        if not isinstance(contact, dict):
+            continue
+        contact_id = str(contact.get("id") or "")
+        name = str(contact.get("display_name") or contact.get("name") or f"Kontak {index + 1}")
+        status = str(contact.get("status") or "unknown").lower()
+        status_label = {
+            "pending": "Menunggu persetujuan Telegram",
+            "verified": "Terhubung",
+            "revoked": "Dicabut",
+        }.get(status, status.replace("_", " ").capitalize())
+        with st.container(border=True):
+            info_col, action_col = st.columns([3, 2], vertical_alignment="center")
+            info_col.write(name)
+            info_col.caption(
+                f"{status_label}{' · Kontak utama' if contact.get('is_primary') else ''}"
+            )
+            if not contact_id:
+                action_col.caption("ID kontak tidak tersedia.")
+                continue
+            contact_key = hashlib.sha256(contact_id.encode("utf-8")).hexdigest()[:16]
+            key = f"telegram-contact-{contact_key}"
+            if status == "pending":
+                if action_col.button("Kirim ulang undangan", key=f"{key}-resend", width="stretch"):
+                    try:
+                        state.backend_invitation = None
+                        result = resend_invitation(*current_config, contact_id)
+                        if isinstance(result, dict):
+                            state.backend_invitation = result
+                        state.backend_contacts = list_trusted_contacts(*current_config)
+                        st.rerun()
+                    except BackendApiError as exc:
+                        st.error(str(exc))
+            if status == "verified":
+                consent_key = f"{key}-test-consent"
+                consent = st.checkbox(
+                    "Saya menyetujui pengiriman pesan uji ke kontak ini.",
+                    key=consent_key,
+                )
+                st.button(
+                    "Kirim notifikasi uji", key=f"{key}-test", disabled=not consent,
+                    width="stretch", on_click=send_test_notification_for_contact,
+                    args=(contact_id, consent_key),
+                )
+            if status in {"pending", "verified"}:
+                with st.form(f"{key}-revoke-form", clear_on_submit=True):
+                    confirmed = st.checkbox(f"Saya yakin ingin mencabut akses {name}.")
+                    revoke = st.form_submit_button(
+                        "Cabut kontak", width="stretch"
+                    )
+                if revoke:
+                    if not confirmed:
+                        st.error("Konfirmasi pencabutan sebelum melanjutkan.")
+                    else:
+                        try:
+                            revoke_contact(*current_config, contact_id)
+                            state.backend_contacts = list_trusted_contacts(*current_config)
+                            st.rerun()
+                        except BackendApiError as exc:
+                            st.error(str(exc))
 
 
 def assistant():
